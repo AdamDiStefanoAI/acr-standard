@@ -5,112 +5,107 @@
 # **ACR Standard**
 ### ACR: Agentic Control at Runtime
 
-**The control plane your autonomous AI agents need before you let them touch production.**
+**The control plane your agents need before they touch production.**
 
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=for-the-badge)](LICENSE)
-[![Version](https://img.shields.io/badge/specification-1.2.0-00d4ff.svg?style=for-the-badge)](docs/README.md#normative-source-and-document-versions)
-[![Status](https://img.shields.io/badge/status-reference%20implementation-blue.svg?style=for-the-badge)](implementations/acr-control-plane/README.md)
+[![Specification](https://img.shields.io/badge/specification-1.3.0-00d4ff.svg?style=for-the-badge)](docs)
+[![Reference implementation](https://img.shields.io/badge/reference_implementation-1.5.0-blue.svg?style=for-the-badge)](implementations/acr-control-plane/README.md)
 [![Python](https://img.shields.io/badge/python-3.11%2B-3776AB.svg?style=for-the-badge&logo=python&logoColor=white)]()
 
-[![NIST AI RMF](https://img.shields.io/badge/maps_to-NIST_AI_RMF-darkblue.svg)](docs/compliance/acr-nist-ai-rmf-mapping.md)
-[![ISO 42001](https://img.shields.io/badge/ISO_42001-mapping_planned-grey.svg)](docs/compliance/acr-iso42001-mapping.md)
-[![SOC 2](https://img.shields.io/badge/SOC_2-mapping_planned-grey.svg)](docs/compliance/acr-soc2-mapping.md)
-[![OPA](https://img.shields.io/badge/policy-OPA%20%2F%20Rego-7D4698.svg?logo=openpolicyagent&logoColor=white)]()
-[![FastAPI](https://img.shields.io/badge/API-FastAPI-009688.svg?logo=fastapi&logoColor=white)]()
-[![Postgres](https://img.shields.io/badge/store-PostgreSQL-336791.svg?logo=postgresql&logoColor=white)]()
-[![Redis](https://img.shields.io/badge/cache-Redis-DC382D.svg?logo=redis&logoColor=white)]()
-[![Kubernetes](https://img.shields.io/badge/deploy-Kubernetes-326CE5.svg?logo=kubernetes&logoColor=white)]()
-[![LinkedIn](https://img.shields.io/badge/LinkedIn-ACR_Standard-0A66C2?logo=linkedin&logoColor=white)](https://www.linkedin.com/company/acr-standard/)
-
-**[📖 Docs](./docs)** · **[🚀 Quickstart](#-quickstart-60-seconds)** · **[🏛️ For Executives](#-for-security--risk-executives)** · **[⚙️ For Engineers](#%EF%B8%8F-for-engineers)** · **[🛡️ Threat Model](docs/security/acr-strike-threat-model.md)** · **[📋 Adopt ACR](./ADOPTION.md)**
-
----
+**[Try it](#try-it-in-30-seconds)** · **[The problem](#the-problem)** · **[The six pillars](#the-six-pillars)** · **[Run the gateway](#run-the-gateway)** · **[Architecture](#architecture)** · **[Adopt ACR](./ADOPTION.md)**
 
 </div>
 
-## Evaluate the evidence first
+## Try it in 30 seconds
 
-Start with the [runtime evidence walkthrough](docs/evidence-walkthrough.md). This pinned synthetic scenario compares ALLOW and DENY decisions against observed tool effects and the corresponding audit exports. It does not establish production readiness, full conformance, or independent verification of the signer.
+```bash
+pip install acr-control-plane==1.5.0
+```
 
-For a rollout decision, name the business owner who authorizes the action, the operator who can pause the workflow, and the evidence required to proceed. Verify that all in-scope calls are mediated, denied calls leave no side effects, and audit records can be reconciled. If those checks fail, pause or roll back the rollout rather than expanding scope. See the [adoption guide](ADOPTION.md) and [version notes](docs/README.md#normative-source-and-document-versions).
+```python
+from acr.sdk import ACRClient, ACRDeniedError, guard_tool
+from acr.pillar1_identity.models import AgentRegisterRequest
 
-## 🎯 Pick Your Path
+client = ACRClient(base_url="http://localhost:8000", operator_api_key="dev-operator-key")
+client.ensure_agent_registered(AgentRegisterRequest(
+    agent_id="support-bot",
+    owner="support@example.com",
+    purpose="Handle governed support actions",
+    allowed_tools=["refund_customer"],
+    forbidden_tools=["delete_customer"],
+))
+session = client.issue_agent_session("support-bot")
 
-| You are a... | Start here |
-|---|---|
-| 🏛️ **CISO, CRO, GRC lead, board member** — *I need to understand the risk and the answer* | **[For Security & Risk Executives ↓](#-for-security--risk-executives)** |
-| ⚙️ **Engineer, SRE, security architect** — *I need to read the code and run the thing* | **[For Engineers ↓](#%EF%B8%8F-for-engineers)** |
+def refund_customer(customer_id: str, amount_usd: float) -> str:
+    """Issue a refund to a customer."""
+    return f"refunded ${amount_usd} to {customer_id}"
 
----
+def delete_customer(customer_id: str) -> str:
+    """Delete a customer record."""
+    return f"deleted {customer_id}"
 
-# 🏛️ For Security & Risk Executives
+# Wrap any function: ACR authorizes it BEFORE it executes.
+refund_customer = guard_tool(refund_customer, session=session)
+delete_customer = guard_tool(delete_customer, session=session)
 
-## The problem in one sentence
+refund_customer("cus_123", 25.00)   # allowed: runs, logged, attributed
 
-> **You are about to give software the authority to act on behalf of your business, and your existing AI governance program stops at the moment that software goes into production.**
+try:
+    delete_customer("cus_123")
+except ACRDeniedError:
+    print("denied before execution: delete_customer is forbidden for this agent")
+```
 
-Traditional AI governance — model cards, pre-deployment reviews, NIST AI RMF documentation, ISO 42001 paperwork — happens **before** an AI system runs. It produces binders, not brakes. The moment an autonomous agent starts accessing customer data, calling APIs, issuing refunds, or filing tickets on your behalf, your design-time controls have nothing to enforce against.
+What just happened:
 
-That gap is where the risk lives: a perfectly compliant agent on day one can drift, be manipulated, or simply behave unexpectedly on day ninety — and there is nothing in your stack to notice, throttle, or stop it.
+- `guard_tool` asks the gateway for a decision before the wrapped function runs. The function body is never reached on a deny.
+- On allow, the function runs with the approved parameters and the decision is recorded with a correlation ID.
+- On deny, `ACRDeniedError` is raised and the action never executes.
+- On escalate, `ACREscalatedError` is raised and the action waits on a named human approver. It does not run until that approver decides.
 
-## What ACR is, in plain terms
+This example talks to a gateway at `http://localhost:8000`. Start one with [Run the gateway](#run-the-gateway) below. No Docker on your machine? Run the same pattern against a mocked gateway with [`examples/quickstart_no_docker.py`](implementations/acr-control-plane/examples/quickstart_no_docker.py). It verifies the SDK guard locally in about a minute. It does not test real policy decisions, persisted evidence, approvals, or the kill switch.
 
-**ACR defines runtime controls for autonomous AI.** The reference implementation evaluates protected actions routed through its gateway. Deployment owners must validate enforcement coverage and prevent unmediated execution paths.
+Async tools use `guard_async_tool`. LangChain and LangGraph use `build_langchain_tool`. CrewAI uses `guard_crewai_tool` and `guard_crewai_tools`. OpenAI Agents SDK uses `guard_openai_tool` and `guard_openai_tools`. See the [SDK guide](implementations/acr-control-plane/docs/sdk.md).
 
-It does not replace your AI governance program. It is the part of the program that **executes**.
+## The problem
 
-## What ACR gives you
+Your governance program stops at the moment your agents go into production. Model cards, pre-deployment reviews, and framework documentation happen before an agent runs. They produce binders, not brakes.
 
-| Outcome | What it means in practice |
-|---|---|
-| 🛑 **A real "off switch."** | A single command, kept on a separate system from the agent itself, instantly disables an agent globally. Even a compromised control plane cannot silently re-enable it. |
-| 🚦 **Graduated containment, not just on/off.** | If an agent starts behaving abnormally, the system automatically throttles it, then restricts its tools, then escalates everything to a human, and only kills it as a last resort. Four tiers, no operator paged at 3am for the small stuff. |
-| 👁️ **Decision evidence for review.** | The reference implementation records structured events and exports evidence bundles for mediated requests. Validate event coverage, signature verification, retention, and durable recording for the deployment in scope. |
-| 🧑‍⚖️ **Human-in-the-loop, where it matters.** | High-risk actions (refunds above a threshold, schema changes, cross-tenant access) automatically pause and route to a named human approver with an SLA. If the human doesn't respond in time, the action auto-denies. |
-| 📉 **Drift detection on agent *behavior*, not just model accuracy.** | The system continuously baselines what "normal" looks like for each agent and raises a score when an agent starts using new tools, denying more often, or behaving more erratically than its baseline allows. |
-| 📜 **Compliance you can actually evidence.** | A [NIST AI RMF mapping](docs/compliance/acr-nist-ai-rmf-mapping.md) supports control review. Detailed [ISO/IEC 42001](docs/compliance/acr-iso42001-mapping.md) and [SOC 2](docs/compliance/acr-soc2-mapping.md) mappings are planned. Neither mappings nor synthetic artifacts establish compliance or certification. |
+The moment an agent starts accessing customer data, calling APIs, issuing refunds, or filing tickets on your behalf, design-time controls have nothing to enforce against. A compliant agent on day one can drift, be manipulated, or behave unexpectedly on day ninety, and nothing in the stack notices, throttles, or stops it.
 
-## The six pillars (the executive version)
+ACR defines runtime controls for autonomous AI. It is the part of the governance program that executes.
 
-ACR specifies six categories of runtime control. Evaluate enforcement coverage for the protected actions in each deployment:
+## What ACR is
+
+ACR is a policy-enforcing gateway for AI agents. Every protected action an agent wants to take goes through `POST /acr/evaluate` and gets an `allow`, `deny`, `modify`, or `escalate` decision before anything executes. It does not replace your AI governance program. It is the enforcement point that program has been missing.
+
+## The six pillars
 
 | # | Pillar | What it answers |
 |---|---|---|
-| 1️⃣ | **Identity & Purpose Binding** | *"Is this really our agent, and is it doing what we hired it to do?"* |
-| 2️⃣ | **Behavioral Policy Enforcement** | *"Is this specific action allowed by our policy, right now?"* |
-| 3️⃣ | **Autonomy Drift Detection** | *"Is this agent behaving the way it did last week?"* |
-| 4️⃣ | **Execution Observability** | *"Can we prove what happened, to whom, when, and why?"* |
-| 5️⃣ | **Self-Healing Containment** | *"If it starts misbehaving, does it stop itself before we have to?"* |
-| 6️⃣ | **Human Authority** | *"When the stakes are high, does a human still get the final say?"* |
+| 1 | **Identity and Purpose Binding** | Is this really our agent, and is it doing what we hired it to do? |
+| 2 | **Behavioral Policy Enforcement** | Is this specific action allowed by our policy, right now? |
+| 3 | **Autonomy Drift Detection** | Is this agent behaving the way it did last week? |
+| 4 | **Execution Observability** | Can we prove what happened, to whom, when, and why? |
+| 5 | **Self-Healing Containment** | If it starts misbehaving, does it stop itself before we have to? |
+| 6 | **Human Authority** | When the stakes are high, does a human still get the final say? |
 
-## Why this matters now
+Each pillar has a full treatment under [`docs/pillars/`](docs/pillars/).
 
-Three forces are converging:
+## What the reference implementation proves
 
-1. **Regulators are catching up.** The EU AI Act, NIST AI RMF, and emerging US state laws all expect *operational* AI controls, not just paperwork.
-2. **Insurers are pricing AI risk.** Carriers are starting to ask whether you have runtime governance — not whether you have a model card.
-3. **The agents are getting more autonomous.** Tool use, multi-step planning, and agent-to-agent delegation mean the blast radius of a single bad decision is growing fast.
+The reference implementation is a runnable FastAPI control plane backed by Postgres, Redis, and OPA, with a separate kill-switch sidecar. It is a reference implementation for evaluation and contribution, not a conformance claim. Production use requires deployment-specific security review, hardening, and validation.
 
-Doing nothing is itself a decision. ACR gives you a defensible, standards-aligned, open-source answer.
+Latest findings against the standard: **79 probes, 77 pass, 1 fail, 1 inconclusive.**
 
-## How to evaluate ACR in 30 minutes
+- The one fail is probe 4.8 (F-1): deregistration is terminal by design, and ratification of that behavior is still owed.
+- The one inconclusive result is probe 8.2 (slow-drip drift): inconclusive by design, not a missed detection.
 
-1. **Read this section.** ✅ You are most of the way there.
-2. **Skim the [Six Pillars overview](docs)** — one paragraph per pillar.
-3. **Look at the [NIST AI RMF mapping](docs/compliance/acr-nist-ai-rmf-mapping.md)** to see how it lines up with the framework you are already being measured against.
-4. **Hand the engineering section below to your security architect.** They will be able to tell you in an afternoon whether this fits your stack.
+Start with the [runtime evidence walkthrough](docs/evidence-walkthrough.md). It compares ALLOW and DENY decisions against observed tool effects and the matching audit exports, using a pinned synthetic scenario. It does not establish production readiness, full conformance, or independent verification. For a rollout decision, name the business owner who authorizes the action, the operator who can pause the workflow, and the evidence required to proceed. Verify that all in-scope calls are mediated, denied calls leave no side effects, and audit records can be reconciled. If those checks fail, pause or roll back the rollout rather than expanding scope. See the [adoption guide](ADOPTION.md).
 
-> **Board decision:** Define which actions are protected, who retains approval authority, and what evidence is required before expanding deployment. The walkthrough is a bounded synthetic example, not a customer result.
+## Run the gateway
 
----
-
-# ⚙️ For Engineers
-
-## TL;DR
-
-**ACR is a policy-enforcing gateway for AI agents.** Every action an agent wants to take goes through `POST /acr/evaluate` and gets an `allow | deny | modify | escalate` decision. It's a single FastAPI service backed by Postgres + Redis + OPA, with a separate kill-switch sidecar, deployable on Kubernetes or `docker compose up`.
-
-## 🚀 Quickstart (60 seconds)
+From `implementations/acr-control-plane/` in a Git checkout. Docker Compose v2 is required. The credentials below are for an isolated local demo only.
 
 ```bash
 git clone https://github.com/AdamDiStefanoAI/acr-standard.git
@@ -122,7 +117,7 @@ export SERVICE_OPERATOR_API_KEY=dev-operator-key
 docker compose up --build
 ```
 
-Migrations run automatically on startup (one-shot `acr-migrate` service). When the gateway is healthy:
+Migrations run automatically on startup. When the gateway is healthy:
 
 ```bash
 curl http://localhost:8000/acr/health
@@ -134,11 +129,21 @@ open http://localhost:8000/console
 #   Kill-switch secret:  killswitch_dev_secret_change_me
 ```
 
-The health response `version` is configured runtime metadata (`settings.acr_version`), not the installed package version or a conformance declaration. The ordinary Compose image currently defaults to `1.1.0`; package releases are tracked separately.
+The health response `version` is configured runtime metadata (`settings.acr_version`), not the installed package version or a conformance declaration. The installed package version is separate: after installing, `acr --version` prints it. Full setup, troubleshooting, and the sample agent walkthrough live in the [implementation README](implementations/acr-control-plane/README.md).
 
-That's it. You now have a working six-pillar control plane on your laptop.
+Services:
 
-## The hot path
+| Service | Port | Purpose |
+|---|---|---|
+| `acr-gateway` | `8000` | Main control plane |
+| `acr-killswitch` | `8443` | Independent containment service |
+| `opa` | `8181` | Policy engine |
+| `postgres` | `5432` | Persistent state |
+| `redis` | `6379` | Cache, rate limits, coordination |
+
+## Architecture
+
+### The hot path
 
 ```mermaid
 sequenceDiagram
@@ -171,9 +176,9 @@ sequenceDiagram
     Note over K: Kill writes go through<br/>independent service.<br/>Reads are Redis-direct.
 ```
 
-**Performance target:** p95 decision latency below 200ms is a design target, not a measured guarantee. The diagram summarizes the reference implementation, not proof of conformance. Under the normative standard (§11), inability to durably record required events MUST prevent high-risk protected execution, use alternate durable failure recording if available, and transition affected action classes to their documented safe-state if required evidence cannot be preserved. Asynchronous telemetry does not waive that gate.
+Performance target: p95 decision latency below 200ms is a design target, not a measured guarantee. Under the normative standard (section 11), inability to durably record required events MUST prevent high-risk protected execution, use alternate durable failure recording if available, and transition affected action classes to their documented safe state if required evidence cannot be preserved. Asynchronous telemetry does not waive that gate.
 
-## Architecture at a glance
+### Components
 
 ```
                 ┌─────────────────────────────────────────────────────────┐
@@ -198,53 +203,38 @@ sequenceDiagram
                 └──────────────────┘          └──────────────────────┘
 ```
 
-## The six pillars (the engineering version)
+### Design choices that matter
+
+- **Fail-secure everywhere.** OPA down means deny. Redis down means deny. Unexpected exception means deny. Never silently allow.
+- **The kill switch is a separate process.** Reads are Redis-direct for the hot path. Writes go through an independent service with its own secret. A compromised gateway cannot un-kill an agent.
+- **Policy is versioned.** Rego policies support allow, deny, modify, and escalate outcomes and are managed through a Policy Studio draft, release, and activate lifecycle. MODIFY requires a policy-supplied transformed payload. It is not permission to execute the original request unchanged.
+- **Drift baselines have governance.** Without it, a slowly misbehaving agent could re-baseline itself into normal. Governed baselines require proposal, approval, and activation by separate operators.
+- **Asynchronous work does not waive evidence requirements.** The reference implementation uses background work for telemetry and drift. Deployments must validate the section 11 durable-evidence failure gate before claiming conformance. A latency target is not evidence that this gate is satisfied.
+- **Weak secrets are rejected at startup.** Production environments refuse to boot with default JWT keys, weak kill-switch secrets, or missing executor HMAC keys.
+- **Migrations are automatic.** Both Kubernetes and `docker compose` run `alembic upgrade head` before the gateway starts.
+
+### Stack
+
+- **Language:** Python 3.11+, FastAPI, async SQLAlchemy 2 + asyncpg, Pydantic v2
+- **Stores:** PostgreSQL (monthly partitioned telemetry and drift tables, 90-day retention sweep), Redis 7
+- **Policy engine:** Open Policy Agent (Rego), with a draft, release, and activate Policy Studio
+- **Auth:** JWT for agents (algorithm allowlist), API keys and OIDC for operators, four RBAC roles (`agent_admin`, `security_admin`, `approver`, `auditor`)
+- **Observability:** structlog JSON logs, OpenTelemetry OTLP traces and metrics, `/acr/metrics` Prometheus endpoint, evidence bundles with SHA-256 checksums and HMAC signature metadata
+- **Deployment:** `docker compose` for local use, Kustomize for Kubernetes (HPAs, PDBs, NetworkPolicies, RBAC)
+- **CI:** GitHub Actions with lint, test, and `pip-audit` security scanning
+
+### The six pillars, in engineering terms
 
 | # | Pillar | Module | Backed by |
 |---|---|---|---|
-| 1 | **Identity & Purpose Binding** | `pillar1_identity/` | JWT (HS256/RS256/ES256, alg-pinned), Postgres `agents` table, lifecycle state machine (`draft → active → deprecated → retired`), lineage chain, capability tags, heartbeat sweep loop |
-| 2 | **Behavioral Policy Enforcement** | `pillar2_policy/` | OPA via pooled `httpx.AsyncClient`, exponential-backoff retry, `aiobreaker` circuit breaker (5 fails / 60s → fail-secure deny). Policies authored in Rego with a draft → release → activate Studio lifecycle. |
-| 3 | **Autonomy Drift Detection** | `pillar3_drift/` | Four signals — denial rate (0.35), call frequency (0.25), error rate (0.20), action diversity / Shannon entropy (0.20). Two-tier baselines: live ungoverned + versioned governed (`candidate → approved → active`) with dual-approval. |
-| 4 | **Execution Observability** | `pillar4_observability/` | Structured `ACRTelemetryEvent` per request, correlation-ID indexed, OTLP + Prometheus exporters, evidence bundles with SHA-256 checksums and HMAC signature metadata via `/acr/evidence/{correlation_id}`. |
-| 5 | **Self-Healing Containment** | `pillar5_containment/` | Four graduated tiers — Throttle (0.60) → Restrict (0.75) → Isolate (0.90) → Kill (0.95). Kill writes go through an **independent sidecar** with its own `KILLSWITCH_SECRET` so a compromised gateway cannot silently re-enable agents. |
+| 1 | **Identity and Purpose Binding** | `pillar1_identity/` | JWT (HS256/RS256/ES256, algorithm-pinned), Postgres `agents` table, lifecycle state machine (`draft → active → deprecated → retired`), lineage chain, capability tags, heartbeat sweep loop |
+| 2 | **Behavioral Policy Enforcement** | `pillar2_policy/` | OPA via pooled `httpx.AsyncClient`, exponential-backoff retry, circuit breaker (5 fails / 60s, fail-secure deny). Policies authored in Rego with a draft, release, and activate Studio lifecycle. |
+| 3 | **Autonomy Drift Detection** | `pillar3_drift/` | Four signals: denial rate (0.35), call frequency (0.25), error rate (0.20), action diversity / Shannon entropy (0.20). Two-tier baselines: live ungoverned plus versioned governed (`candidate → approved → active`) with dual approval. |
+| 4 | **Execution Observability** | `pillar4_observability/` | Structured telemetry event per request, correlation-ID indexed, OTLP and Prometheus exporters, evidence bundles with SHA-256 checksums and HMAC signature metadata via `/acr/evidence/{correlation_id}`. |
+| 5 | **Self-Healing Containment** | `pillar5_containment/` | Four graduated tiers: Throttle (0.60), Restrict (0.75), Isolate (0.90), Kill (0.95). Kill writes go through an independent sidecar with its own `KILLSWITCH_SECRET`. |
 | 6 | **Human Authority** | `pillar6_authority/` | Persisted approval requests with configurable SLA (default 240m), background expiry loop, HMAC-SHA256-signed webhooks with idempotency keys, break-glass override (security_admin only, mandatory reason, WARN-logged). |
 
-## Stack & ops posture
-
-- **Language:** Python 3.11+, FastAPI, async SQLAlchemy 2 + asyncpg, Pydantic v2
-- **Stores:** PostgreSQL (monthly partitioned `telemetry_events` and `drift_metrics`, 90-day retention sweep), Redis 7
-- **Policy engine:** Open Policy Agent (Rego), with a draft/release/activate Policy Studio
-- **Auth:** JWT for agents (alg allowlist), API keys *and* OIDC for operators, four RBAC roles (`agent_admin`, `security_admin`, `approver`, `auditor`)
-- **Observability:** structlog JSON logs, OpenTelemetry OTLP traces + metrics, `/acr/metrics` Prometheus endpoint, evidence bundles with SHA-256 checksums and HMAC signature metadata
-- **Deployment:** `docker compose` for local, Kustomize for Kubernetes (HPAs, PDBs, NetworkPolicies, RBAC, init container that runs `alembic upgrade head` automatically)
-- **CI:** GitHub Actions with lint, test, `pip-audit` security scanning
-
-## Design choices that matter
-
-- **Fail-secure everywhere.** OPA down → deny. Redis down → deny. Unexpected exception → deny. Never silently allow.
-- **The kill switch is a separate process.** Reads are Redis-direct for the hot path; writes go through an independent service with its own secret. A compromised gateway cannot un-kill an agent.
-- **Asynchronous work does not waive evidence requirements.** The reference implementation uses background work for telemetry and drift. Deployments must validate the §11 durable-evidence failure gate before claiming conformance; a latency target is not evidence that this gate is satisfied.
-- **Policy is versioned.** Rego policies support allow, deny, modify, and escalate outcomes and are managed through the Policy Studio release lifecycle. Gateway safety checks also constrain execution. MODIFY requires a policy-supplied transformed payload; it is not permission to execute the original request unchanged.
-- **Drift baselines have governance.** Without it, a slowly-misbehaving agent could simply re-baseline itself into "normal." Governed baselines require proposal → approval → activation by separate operators.
-- **Migrations are automatic.** Both K8s and `docker compose` run `alembic upgrade head` before the gateway starts. You cannot forget to migrate.
-- **Weak secrets are rejected at startup.** Production environments refuse to boot with default JWT keys, weak kill-switch secrets, or missing executor HMAC keys.
-
-## The agent registry (Pillar 1, expanded)
-
-The registry is more than a key-value store — it carries the metadata other pillars need to make smart decisions:
-
-| Field | Why it exists |
-|---|---|
-| `agent_id`, `owner`, `purpose`, `risk_tier` | Identity and accountability |
-| `version` | Audit trail of which version of an agent did what |
-| `parent_agent_id` | Lineage for orchestrator → subagent relationships (non-FK so retirement preserves history) |
-| `capabilities[]` | Declared skills, distinct from the tool allowlist — used by `/acr/agents/discover` |
-| `lifecycle_state` | `draft → active → deprecated → retired` state machine, gates the evaluate hot path |
-| `health_status` + `last_heartbeat_at` | Stale agents auto-downgrade to `unhealthy` via the sweep loop |
-| `allowed_tools[]` / `forbidden_tools[]` | Authoritative tool boundaries enforced by Rego |
-| `boundaries` | Rate, spend, region, and credential rotation limits |
-
-## API surface (selected)
+### API surface (selected)
 
 ```
 POST   /acr/evaluate                          # the hot path
@@ -266,13 +256,13 @@ GET    /acr/evidence/{correlation_id}         # evidence bundle with checksums a
 POST   /acr/approvals/{id}/approve            # human authority
 POST   /acr/approvals/{id}/override           # break-glass (WARN-logged)
 
-GET    /acr/health  /acr/live  /acr/ready     # k8s probes
+GET    /acr/health  /acr/live  /acr/ready     # probes
 GET    /acr/metrics                           # Prometheus text
 ```
 
 Full OpenAPI is served at `/docs` and `/redoc` (operator-authenticated outside development).
 
-## Repo layout
+### Repo layout
 
 ```
 acr-standard/
@@ -289,48 +279,58 @@ acr-standard/
 │       │   ├── policy_studio/       ← draft → release → activate lifecycle
 │       │   ├── gateway/             ← FastAPI router, middleware, executor
 │       │   ├── operator_console/    ← read-only web UI
-│       │   └── db/migrations/       ← Alembic (head: 0012)
+│       │   └── db/migrations/       ← Alembic (head: 0023)
 │       ├── policies/                ← Rego policies + tests
 │       ├── deploy/k8s/base/         ← Kustomize manifests
-│       ├── tests/                   ← 160+ unit + integration tests
+│       ├── tests/                   ← 600+ unit + integration tests
 │       ├── docker-compose.yml
 │       └── Dockerfile{,.killswitch}
 └── README.md                         ← you are here
 ```
 
-## Where to look first if you're reading the code
+Where to look first if you are reading the code:
 
-1. **`src/acr/main.py`** — application wiring, lifespan, background loops
-2. **`src/acr/gateway/router.py`** — the `/acr/evaluate` hot path
-3. **`src/acr/pillar2_policy/engine.py`** — the OPA client with retry + circuit breaker
-4. **`src/acr/pillar5_containment/graduated.py`** — the four-tier containment ladder
-5. **`policies/`** — the Rego policies that actually make the allow/deny calls
+1. **`src/acr/main.py`**: application wiring, lifespan, background loops
+2. **`src/acr/gateway/router.py`**: the `/acr/evaluate` hot path
+3. **`src/acr/pillar2_policy/engine.py`**: the OPA client with retry and circuit breaker
+4. **`src/acr/pillar5_containment/graduated.py`**: the four-tier containment ladder
+5. **`policies/`**: the Rego policies that make the allow and deny calls
+
+## For security and risk executives
+
+Three forces are converging: regulators expect operational AI controls, not just paperwork; insurers are starting to ask whether you have runtime governance; and agents keep getting more autonomous, so the blast radius of one bad decision keeps growing.
+
+What ACR gives you in practice:
+
+- **A real off switch.** A single command, kept on a separate system from the agent itself, disables an agent globally. Even a compromised control plane cannot silently re-enable it.
+- **Graduated containment, not just on/off.** Abnormal behavior throttles the agent, then restricts its tools, then escalates everything to a human, and only kills it as a last resort. Four tiers, no operator paged at 3am for the small stuff.
+- **Decision evidence for review.** Structured events and exportable evidence bundles for mediated requests. Validate event coverage, signature verification, retention, and durable recording for the deployment in scope.
+- **Human-in-the-loop, where it matters.** High-risk actions automatically pause and route to a named human approver with an SLA. If the human does not respond in time, the action auto-denies.
+- **Drift detection on agent behavior, not just model accuracy.** The system baselines what normal looks like for each agent and raises a score when an agent starts using new tools, denying more often, or behaving more erratically than its baseline allows.
+- **Compliance you can actually evidence.** A [NIST AI RMF mapping](docs/compliance/acr-nist-ai-rmf-mapping.md) supports control review. Detailed [ISO/IEC 42001](docs/compliance/acr-iso42001-mapping.md) and [SOC 2](docs/compliance/acr-soc2-mapping.md) mappings are planned. Neither mappings nor synthetic artifacts establish compliance or certification.
+
+Evaluate it in 30 minutes: read this section, skim the [six pillars overview](docs), check the [NIST AI RMF mapping](docs/compliance/acr-nist-ai-rmf-mapping.md), and hand the engineering section above to your security architect. They can tell you in an afternoon whether it fits your stack.
+
+New to the control flow? Read the [plain-language decision walkthrough](docs/decisions-explained.md) from guarded request through policy, filtering, approval, and evidence.
+
+## Project status
+
+- Reference modules and tests for the six pillars; not a full conformance claim
+- Kubernetes manifests for evaluation; production hardening requires deployment-specific review
+- Automated migrations (no manual `alembic upgrade head`)
+- NIST AI RMF mapping; detailed ISO/IEC 42001 and SOC 2 mappings remain planned
+- 600+ unit and integration tests, evidence-bundle integration tests
+- Reference implementation v1.5.0 on PyPI; specification v1.3.0
+- [Roadmap](./ROADMAP.md) · [Changelog](./CHANGELOG.md) · [Adoption guide](./ADOPTION.md)
 
 ## Compliance mappings
 
 | Standard | Mapping |
 |---|---|
-| 🇺🇸 NIST AI RMF | [`docs/compliance/acr-nist-ai-rmf-mapping.md`](docs/compliance/acr-nist-ai-rmf-mapping.md) |
-| 🌍 ISO/IEC 42001 | [`docs/compliance/`](docs/compliance) |
-| 🔒 SOC 2 | [`docs/compliance/`](docs/compliance) |
-| 🛡️ Threat model | [`docs/security/acr-strike-threat-model.md`](docs/security/acr-strike-threat-model.md) |
-
-## Project status
-
-The control plane is a reference implementation for evaluation and contribution. Production use requires deployment-specific security review, hardening, and validation; the included examples and development credentials are for isolated local use.
-
-- ✅ Reference modules and tests for the six pillars; not a full conformance claim
-- ✅ Kubernetes manifests for evaluation; production hardening requires deployment-specific review
-- ✅ Automated migrations (no manual `alembic upgrade head`)
-- ✅ NIST AI RMF mapping; detailed ISO/IEC 42001 and SOC 2 mappings remain planned
-- ✅ 160+ unit tests, evidence-bundle integration tests
-- 📋 [Roadmap](./ROADMAP.md) · [Changelog](./CHANGELOG.md) · [Adoption guide](./ADOPTION.md)
-
-## Captured runtime evidence
-
-See the [evidence walkthrough](docs/evidence-walkthrough.md) for actual synthetic allow/deny responses, observed execution counts, and matching captured ALLOW and DENY events/exports. The limits of this disposable test are explicit.
-
-New to the control flow? Read the [plain-language decision walkthrough](docs/decisions-explained.md) from guarded request through policy, filtering, approval, and evidence.
+| NIST AI RMF | [`docs/compliance/acr-nist-ai-rmf-mapping.md`](docs/compliance/acr-nist-ai-rmf-mapping.md) |
+| ISO/IEC 42001 | [`docs/compliance/`](docs/compliance) |
+| SOC 2 | [`docs/compliance/`](docs/compliance) |
+| Threat model | [`docs/security/acr-strike-threat-model.md`](docs/security/acr-strike-threat-model.md) |
 
 ## Contributing
 

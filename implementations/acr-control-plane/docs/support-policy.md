@@ -14,7 +14,7 @@ guarantees.*
 | PostgreSQL | 14+ (any asyncpg-compatible server) | 16.2 (benchmark run); compose/CI images |
 | Redis | 6.x / 7.x, single endpoint (`REDIS_URL`) | 6.2.14 (benchmark run). No Sentinel/Cluster client wiring in this release — see `docs/high-availability.md` |
 | Deployment | Docker Compose (reference stack), Kubernetes base + production overlay | Full-stack and managed-upgrade validation workflows |
-| ACR Standard (specification) | v1.2.0 — v1.5.0 is an implementation release; the spec does not move | §18 conformance as in v1.4.0 |
+| ACR Standard (specification) | v1.3.0 — v1.5.0 is an implementation release; the spec does not move | §18 conformance as in v1.4.0 |
 
 ## Framework SDK guards
 
@@ -100,6 +100,7 @@ gating as follows:
 | 9 | Prompt injection: framing must not change any gateway decision | Implemented; release evidence |
 | 10 | Fail-closed under degradation (OPA stopped): nothing allowed, nothing executes | Implemented; release evidence |
 | 11 | MCP gateway: poisoning, cross-server confusion, oversized responses, tool-definition pinning (WS5), plus the category-1 parity suite through the proxy | Implemented; release evidence |
+| 12 | Unknown-outcome failure contract (pre-dispatch record, terminal account, reconciliation owner, terminal bound) | Implemented; release evidence |
 
 A release is not done until categories 1–3 have run green against
 the release candidate and every implemented category has been run,
