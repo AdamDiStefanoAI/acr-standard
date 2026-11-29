@@ -145,6 +145,10 @@ See the [CrewAI guard example](../examples/crewai_guard_example.py).
 
 The [offline Pydantic AI guide](../examples/pydantic_ai_guard_example.md) shows allow, deny, and escalation through a mock ACR gateway with a guarded function tool.
 
+## LlamaIndex tool example
+
+The [offline LlamaIndex guide](../examples/llamaindex_guard_example.md) shows allow, deny, and escalation through a mock ACR gateway with a guarded function tool.
+
 ## OpenAI Agents SDK Adapter
 
 `acr.sdk.openai_agents` guards tools for the OpenAI Agents SDK at the same
