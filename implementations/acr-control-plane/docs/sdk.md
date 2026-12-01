@@ -141,6 +141,10 @@ plain function. Class-based `BaseTool` subclasses are not rewrappable
 without losing their schema — guard the function the tool calls instead.
 See the [CrewAI guard example](../examples/crewai_guard_example.py).
 
+## Pydantic AI tool example
+
+The [offline Pydantic AI guide](../examples/pydantic_ai_guard_example.md) shows allow, deny, and escalation through a mock ACR gateway with a guarded function tool.
+
 ## OpenAI Agents SDK Adapter
 
 `acr.sdk.openai_agents` guards tools for the OpenAI Agents SDK at the same
