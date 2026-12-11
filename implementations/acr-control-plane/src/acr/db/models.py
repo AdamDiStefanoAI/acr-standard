@@ -286,6 +286,80 @@ class ExecutionReceiptRecord(Base):
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+# ── Dispatched effects (spec v1.3.0 P2 item 8, migration 0024) ─────────────
+
+
+class DispatchedEffectRecord(Base):
+    """Durable pre-dispatch record for one authorized protected effect.
+
+    Created inside the §18 decision-recording transaction for an enforced
+    allow/modify, before the evaluate response returns and before any
+    approved action executes, so the effect is attributable even if the
+    worker never reports back. The server mints ``operation_id``; a client
+    presenting one later is attempting a redispatch, and the dispatch gate
+    decides from this record's state — a worker MUST NOT authorize its own
+    retry on the basis of its own timeout report.
+
+    State machine (PR-A creates ``dispatched``; the reconciliation
+    transitions land in PR-B): ``dispatched`` →
+    ``waiting_for_reconciliation`` → ``terminal``. ``outcome`` stays NULL
+    until a reconciler confirms it; an unconfirmed effect is recorded
+    ``dispatched_unknown``, never inferred completed or cancelled (§18
+    item 9). Reservations for dispatched-unknown effects remain held until
+    the reconciler releases them (§20 item 6).
+    """
+
+    __tablename__ = "dispatched_effects"
+    __table_args__ = (
+        CheckConstraint(
+            "state IN ('dispatched', 'waiting_for_reconciliation', 'terminal')",
+            name="ck_dispatched_effects_state",
+        ),
+        CheckConstraint(
+            "outcome IS NULL OR outcome IN "
+            "('completed', 'cancelled_before_dispatch', 'dispatched_unknown')",
+            name="ck_dispatched_effects_outcome",
+        ),
+        CheckConstraint(
+            "decision IN ('allow', 'modify')",
+            name="ck_dispatched_effects_decision",
+        ),
+        Index("ix_dispatched_effects_agent_state", "agent_id", "state"),
+        Index("ix_dispatched_effects_state_deadline", "state", "reconciliation_deadline"),
+    )
+
+    operation_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    correlation_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    # No cascading foreign key: deleting an identity must not erase evidence.
+    agent_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    tool_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    # SHA-256 of the canonical JSON of the effective (post-modify,
+    # post-filter) parameters that were authorized to execute.
+    argument_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    decision: Mapped[str] = mapped_column(String(16), nullable=False)  # allow | modify
+    state: Mapped[str] = mapped_column(String(32), nullable=False, default="dispatched")
+    outcome: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    terminal_outcome: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # Approval-path link: set when the dispatched effect originated from an
+    # approved escalation (its ExecutionReceiptRecord carries the same
+    # approval_request_id). Null on the direct evaluate path.
+    approval_request_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    reconciliation_owner: Mapped[str] = mapped_column(
+        String(128), nullable=False, default="platform-admin"
+    )
+    reconciliation_deadline: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    reservation_held: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    reservation_amount_usd: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
 # ── Drift baselines ───────────────────────────────────────────────────────────
 
 

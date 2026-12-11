@@ -30,6 +30,13 @@ class EvaluateRequest(BaseModel):
     action: ActionRequest
     context: dict[str, Any] = Field(default_factory=dict)
     intent: IntentRequest | None = None
+    # Spec v1.3.0 P2 item 8: operation IDs are minted by the server at
+    # pre-dispatch and returned in EvaluateResponse. A client presenting
+    # one here (or as action.parameters["operation_id"], the shape the
+    # category-12 probes use) is attempting to redispatch that operation;
+    # the dispatch gate decides from the recorded state, never from the
+    # worker's own timeout report.
+    operation_id: str | None = None
 
 
 class EvaluateResponse(BaseModel):
@@ -45,6 +52,11 @@ class EvaluateResponse(BaseModel):
     enforcement_mode: Literal["enforce", "observe"] | None = None
     would_be_decision: DecisionLiteral | None = None
     enforced: bool | None = None
+    # Spec v1.3.0 P2 item 8: server-minted ID of the durable pre-dispatch
+    # record created for an enforced allow/modify, before this response
+    # returned. None for deny/escalate and for observe mode, which creates
+    # no dispatch record.
+    operation_id: str | None = None
     approval_request_id: str | None = None
     approval_queue: str | None = None
     sla_minutes: int | None = None

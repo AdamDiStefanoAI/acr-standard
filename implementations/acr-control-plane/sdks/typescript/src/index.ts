@@ -19,6 +19,10 @@ export interface EvaluateRequest {
   action: ActionRequest;
   context?: Record<string, unknown>;
   intent?: IntentRequest;
+  // Spec v1.3.0 P2 item 8: operation IDs are minted by the server at
+  // pre-dispatch. Presenting one is a redispatch attempt, decided by the
+  // dispatch gate from the recorded state.
+  operation_id?: string | null;
 }
 
 export interface PolicyDecision {
@@ -33,6 +37,9 @@ export interface EvaluateResponse {
   correlation_id?: string | null;
   reason?: string | null;
   error_code?: string | null;
+  // Spec v1.3.0 P2 item 8: server-minted pre-dispatch record ID for an
+  // enforced allow/modify; null for deny/escalate and observe mode.
+  operation_id?: string | null;
   approval_request_id?: string | null;
   approval_queue?: string | null;
   sla_minutes?: number | null;

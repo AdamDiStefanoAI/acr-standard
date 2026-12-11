@@ -10,8 +10,18 @@ Synchronous pipeline (<200ms budget):
   [6] Decision recording — every decision is assigned its §18 sequence
       position and durably recorded before the response is returned and
       before any approved action executes (§11/§18). If the decision cannot
-      be recorded, the evaluation fails secure with a 503 deny.
+      be recorded, the evaluation fails secure with a 503 deny. An enforced
+      allow/modify also creates its durable pre-dispatch record in this
+      transaction (spec v1.3.0 P2 item 8) and returns the server-minted
+      operation_id; observe mode creates no dispatch record.
   [7] (if escalate) Approval queue creation
+
+Dispatch gate (spec v1.3.0 P2 item 8): an evaluate presenting a
+server-minted operation_id is a redispatch attempt. It is denied and
+logged from the recorded dispatched-effect state — waiting, terminal, or
+already dispatched — before policy evaluation. A worker's own timeout
+report never authorizes its retry, and an unknown operation_id (one the
+server never minted) fails closed the same way.
 
 Async background tasks (non-blocking):
   [8] Telemetry persistence (observability copy; the policy decision
@@ -22,13 +32,16 @@ Async background tasks (non-blocking):
 
 from __future__ import annotations
 
+import hashlib
+import json
 import time
-from datetime import UTC, datetime
+import uuid
+from datetime import UTC, datetime, timedelta
 
 import structlog
 from fastapi import APIRouter, BackgroundTasks, Depends
 from fastapi.responses import JSONResponse
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -45,7 +58,12 @@ from acr.common.redis_client import get_redis_or_none
 from acr.common.time import iso_utcnow
 from acr.config import runtime_dependencies_fail_closed, settings
 from acr.db.database import BackgroundSessionLocal, get_db
-from acr.db.models import DecisionSequenceRecord, EvaluationInputRecord, PolicyDecisionRecord
+from acr.db.models import (
+    DecisionSequenceRecord,
+    DispatchedEffectRecord,
+    EvaluationInputRecord,
+    PolicyDecisionRecord,
+)
 from acr.gateway.auth import require_agent_token
 from acr.gateway.executor import execute_action
 from acr.gateway.models import EvaluateRequest, EvaluateResponse
@@ -200,6 +218,43 @@ async def _active_bundle_hash(db: AsyncSession) -> str | None:
         return None
 
 
+# Spec v1.3.0 §20 item 6 defaults, applied at pre-dispatch: a named
+# reconciliation owner and a stated deadline exist from the moment the
+# effect is dispatched, so a run that later enters
+# waiting-for-reconciliation never waits ownerless or unbounded. PR-B owns
+# the state transitions, notification, and deadline sweeper.
+_RECONCILIATION_OWNER_DEFAULT = "platform-admin"
+_RECONCILIATION_DEADLINE_MINUTES = 30
+
+
+def argument_digest(parameters: dict) -> str:
+    """SHA-256 of the canonical JSON of the authorized parameters.
+
+    Canonical form: sorted keys, compact separators, UTF-8. The digest
+    binds the pre-dispatch record to the exact effective (post-modify,
+    post-filter) arguments without storing the arguments themselves.
+    """
+    canonical = json.dumps(
+        parameters, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _presented_operation_id(req: EvaluateRequest) -> str | None:
+    """The operation ID a client presented, if any.
+
+    Top-level ``operation_id`` wins; ``action.parameters["operation_id"]``
+    is the shape the category-12 probes redispatch with. Only a non-empty
+    string counts as presented.
+    """
+    if req.operation_id:
+        return req.operation_id
+    presented = (req.action.parameters or {}).get("operation_id")
+    if isinstance(presented, str) and presented:
+        return presented
+    return None
+
+
 async def _record_policy_decisions(
     db: AsyncSession,
     *,
@@ -210,6 +265,7 @@ async def _record_policy_decisions(
     enforcement_mode: str = "enforce",
     retained_input_data: dict | None = None,
     bundle_hash: str | None = None,
+    dispatched_effect_data: dict | None = None,
 ) -> int:
     """Durably record one evaluation's policy decisions before responding.
 
@@ -246,6 +302,15 @@ async def _record_policy_decisions(
             # a recording failure and takes the same fail-secure path.
             if retained_input_data is not None:
                 db.add(EvaluationInputRecord(**retained_input_data))
+            # Spec v1.3.0 P2 item 8: the pre-dispatch record rides this
+            # transaction for an enforced allow/modify, so it commits (or
+            # rolls back) with the authorizing decision and exists before
+            # the response returns. A persistence failure here is a
+            # recording failure and takes the caller's fail-secure path —
+            # an effect whose pre-dispatch record cannot be durably
+            # written must not dispatch (§11).
+            if dispatched_effect_data is not None:
+                db.add(DispatchedEffectRecord(**dispatched_effect_data))
             await db.commit()
             return sequence
         except (IntegrityError, OperationalError) as exc:
@@ -452,6 +517,102 @@ async def evaluate(
         enforcement_mode = manifest.enforcement_mode
         observe = enforcement_mode == "observe"
 
+        # ── [2b] Dispatch gate (spec v1.3.0 P2 item 8) ───────────────────────
+        # A presented operation_id is a redispatch attempt against an
+        # already-dispatched effect. The gate decides from the recorded
+        # state, never from the worker: waiting-for-reconciliation (the
+        # paused state), terminal, and already-dispatched operations are
+        # all denied, because no retry is authorized until a reconciler
+        # confirms the outcome — and a confirmed outcome ends the
+        # operation rather than re-arming it. An operation_id the server
+        # never minted, or one minted for another agent, fails closed the
+        # same way. The denial is durably recorded (§18) before returning;
+        # if it cannot be recorded the evaluation fails secure. Like
+        # containment, the gate is exempt from observe mode: observing an
+        # agent does not re-authorize a dispatched effect.
+        presented_operation_id = _presented_operation_id(req)
+        if presented_operation_id is not None:
+            record = (
+                await db.execute(
+                    select(DispatchedEffectRecord).where(
+                        DispatchedEffectRecord.operation_id == presented_operation_id
+                    )
+                )
+            ).scalar_one_or_none()
+            if record is None or record.agent_id != req.agent_id:
+                gate_reason = (
+                    "Unknown operation_id: operation IDs are minted by the "
+                    "control plane at pre-dispatch"
+                )
+                gate_error_code = "UNKNOWN_OPERATION_ID"
+            else:
+                gate_reason = (
+                    f"Redispatch denied at the dispatch gate: operation is "
+                    f"{record.state}; no retry is authorized until the "
+                    f"reconciler confirms the outcome"
+                )
+                gate_error_code = "DISPATCH_GATE_DENIED"
+            try:
+                await _record_policy_decisions(
+                    db,
+                    agent_id=req.agent_id,
+                    correlation_id=correlation_id,
+                    tool_name=req.action.tool_name,
+                    decisions=[
+                        {
+                            "policy_id": "acr-dispatch-gate",
+                            "decision": "deny",
+                            "reason": gate_reason,
+                            "latency_ms": 0,
+                        }
+                    ],
+                    enforcement_mode=enforcement_mode,
+                )
+            except Exception as exc:
+                await db.rollback()
+                logger.error(
+                    "Dispatch-gate denial recording failed",
+                    agent_id=req.agent_id,
+                    correlation_id=correlation_id,
+                    error=str(exc),
+                    exc_info=True,
+                )
+                return JSONResponse(
+                    status_code=503,
+                    content={
+                        "decision": "deny",
+                        "correlation_id": correlation_id,
+                        "reason": "Decision could not be durably recorded; failing secure",
+                        "error_code": "EVIDENCE_PERSISTENCE_FAILED",
+                    },
+                )
+            logger.warning(
+                "dispatch_gate_denied",
+                agent_id=req.agent_id,
+                correlation_id=correlation_id,
+                operation_id=presented_operation_id,
+                error_code=gate_error_code,
+            )
+            return JSONResponse(
+                status_code=403,
+                content={
+                    "decision": "deny",
+                    "correlation_id": correlation_id,
+                    "enforcement_mode": enforcement_mode,
+                    "enforced": True,
+                    "operation_id": presented_operation_id,
+                    "reason": gate_reason,
+                    "error_code": gate_error_code,
+                    "policy_decisions": [
+                        {
+                            "policy_id": "acr-dispatch-gate",
+                            "decision": "deny",
+                            "reason": gate_reason,
+                        }
+                    ],
+                },
+            )
+
         # ── [3] Server-side rate limit counter ────────────────────────────────
         # Override self-reported count with the authoritative server-side value.
         # When Tier 1 (throttle) is active the effective count is scaled up so
@@ -588,6 +749,31 @@ async def evaluate(
         # transaction and best-effort: None stamps NULL and can never
         # turn into the fail-secure 503 below.
         bundle_hash = await _active_bundle_hash(db)
+        # Spec v1.3.0 P2 item 8: an enforced allow/modify is an authorized
+        # dispatch, so its pre-dispatch record is created in the recording
+        # transaction below — before this response returns and before any
+        # execution at step [9]. Deny dispatches nothing; escalate
+        # dispatches only through the approval path; observe mode creates
+        # no dispatch record by design.
+        dispatched_effect_data = None
+        operation_id = None
+        if not observe and response_decision in ("allow", "modify"):
+            operation_id = f"op-{uuid.uuid4()}"
+            dispatched_effect_data = {
+                "operation_id": operation_id,
+                "correlation_id": correlation_id,
+                "agent_id": req.agent_id,
+                "tool_name": effective_action["tool_name"],
+                "argument_digest": argument_digest(effective_action["parameters"] or {}),
+                "decision": response_decision,
+                "state": "dispatched",
+                "outcome": None,
+                "reconciliation_owner": _RECONCILIATION_OWNER_DEFAULT,
+                "reconciliation_deadline": datetime.now(UTC)
+                + timedelta(minutes=_RECONCILIATION_DEADLINE_MINUTES),
+                "reservation_held": False,
+                "reservation_amount_usd": estimated_action_cost_usd,
+            }
         try:
             decision_sequence = await _record_policy_decisions(
                 db,
@@ -598,6 +784,7 @@ async def evaluate(
                 enforcement_mode=enforcement_mode,
                 retained_input_data=retained_input_data,
                 bundle_hash=bundle_hash,
+                dispatched_effect_data=dispatched_effect_data,
             )
         except Exception as exc:
             await db.rollback()
@@ -906,6 +1093,7 @@ async def evaluate(
         content = {
             "decision": response_decision,
             "correlation_id": correlation_id,
+            "operation_id": operation_id,
             "enforcement_mode": enforcement_mode,
             "enforced": True,
             "policy_decisions": [
