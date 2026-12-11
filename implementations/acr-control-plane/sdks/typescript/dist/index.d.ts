@@ -16,6 +16,7 @@ export interface EvaluateRequest {
     action: ActionRequest;
     context?: Record<string, unknown>;
     intent?: IntentRequest;
+    operation_id?: string | null;
 }
 export interface PolicyDecision {
     policy_id: string;
@@ -28,6 +29,7 @@ export interface EvaluateResponse {
     correlation_id?: string | null;
     reason?: string | null;
     error_code?: string | null;
+    operation_id?: string | null;
     approval_request_id?: string | null;
     approval_queue?: string | null;
     sla_minutes?: number | null;

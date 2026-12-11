@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - Unknown-outcome failure contract: pre-dispatch records, dispatch-gate enforcement of pause, terminal account of dispatched effects, and reconciliation ownership with a terminal bound on waiting (P2 items 8 and Failure Modes, §18 item 9, §20 item 6, telemetry schema rule 10). The repository specification moves to v1.3.0.
+- Pre-dispatch record and dispatch gate (v1.3.0 conformance PR-A, migration 0024 `dispatched_effects`): an enforced allow/modify now creates a durable pre-dispatch record — server-minted `operation_id`, tool, SHA-256 argument digest of the effective parameters, authorizing decision, correlation ID, named reconciliation owner and stated deadline — inside the §18 decision-recording transaction, before the evaluate response returns; the response carries `operation_id` (Python and TypeScript SDKs surface it). An evaluate presenting an operation ID is a redispatch attempt and is denied and logged at the dispatch gate from the recorded state; unknown operation IDs fail closed. Observe mode creates no dispatch record. The reconciliation state machine, owner notification, deadline sweeper, and terminal account follow in PR-B/PR-C; the reference implementation does not yet claim spec v1.3.0 conformance.
 
 ## [1.5.0] - 2026-11-23
 
