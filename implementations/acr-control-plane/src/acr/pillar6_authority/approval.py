@@ -240,6 +240,13 @@ async def execute_approval(db: AsyncSession, record: ApprovalRequestRecord) -> d
             raise ApprovalConflictError("Receipt payload differs from requested action")
         if existing.state == "succeeded":
             return existing.result or {}
+        if existing.state == "unknown":
+            # Make sure the dispatched-unknown effect is in reconciliation
+            # (owner notified, reservation held) before refusing the retry.
+            from acr.pillar6_authority.reconciliation import ensure_approval_unknown
+
+            await ensure_approval_unknown(db, record)
+            await db.commit()
         raise ApprovalConflictError(
             "Execution may have occurred; reconciliation required, no retry"
         )
@@ -278,6 +285,22 @@ async def execute_approval(db: AsyncSession, record: ApprovalRequestRecord) -> d
             state="unknown",
             error="Dispatch failed or outcome uncertain; reconcile externally",
         )
+        # §20 item 6: the unknown outcome becomes a named reconciliation
+        # problem — dispatched-effect row created/linked, waiting state,
+        # reservation held, owner notified once. A failure to record
+        # reconciliation must never mask the dispatch failure itself.
+        try:
+            from acr.pillar6_authority.reconciliation import ensure_approval_unknown
+
+            await ensure_approval_unknown(db, record, reservation_amount_usd=estimated_cost_usd)
+            await db.commit()
+        except Exception as rec_exc:
+            await db.rollback()
+            logger.error(
+                "reconciliation_entry_failed",
+                request_id=record.request_id,
+                error=str(rec_exc),
+            )
         raise
 
     record.execution_result = result

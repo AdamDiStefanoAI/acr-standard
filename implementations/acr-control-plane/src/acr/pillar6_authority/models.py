@@ -54,3 +54,38 @@ class ApprovalResponse(BaseModel):
     execution_result: dict | None = None
 
     model_config = {"from_attributes": True}
+
+
+class OperationConfirmRequest(BaseModel):
+    """Reconciler confirmation: outcome + non-empty provider-check evidence."""
+
+    outcome: Literal["completed", "cancelled_before_dispatch"]
+    evidence: dict = Field(default_factory=dict)
+
+
+class OperationReportUnknownRequest(BaseModel):
+    last_confirmed_state: str | None = None
+
+
+class OperationResponse(BaseModel):
+    operation_id: str
+    correlation_id: str
+    agent_id: str
+    tool_name: str
+    decision: str
+    state: str
+    outcome: str | None = None
+    terminal_outcome: str | None = None
+    approval_request_id: str | None = None
+    reconciliation_owner: str
+    reconciliation_deadline: datetime | None = None
+    reservation_held: bool
+    reservation_amount_usd: float
+    owner_notified_at: datetime | None = None
+    reconciled_by: str | None = None
+    reconciled_at: datetime | None = None
+    last_confirmed_state: str | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+    model_config = {"from_attributes": True}

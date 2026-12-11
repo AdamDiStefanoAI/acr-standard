@@ -300,13 +300,14 @@ class DispatchedEffectRecord(Base):
     decides from this record's state — a worker MUST NOT authorize its own
     retry on the basis of its own timeout report.
 
-    State machine (PR-A creates ``dispatched``; the reconciliation
-    transitions land in PR-B): ``dispatched`` →
-    ``waiting_for_reconciliation`` → ``terminal``. ``outcome`` stays NULL
-    until a reconciler confirms it; an unconfirmed effect is recorded
-    ``dispatched_unknown``, never inferred completed or cancelled (§18
-    item 9). Reservations for dispatched-unknown effects remain held until
-    the reconciler releases them (§20 item 6).
+    State machine (PR-A creates ``dispatched``; PR-B owns the transitions
+    in ``pillar6_authority.reconciliation``): ``dispatched`` →
+    ``waiting_for_reconciliation`` → ``terminal``. Entering waiting stamps
+    ``outcome='dispatched_unknown'`` — never inferred completed or
+    cancelled (§18 item 9) — and only a reconciler's confirmed provider
+    check rewrites it. Reservations for dispatched-unknown effects remain
+    held, including past the deadline, until the reconciler releases them
+    (§20 item 6).
     """
 
     __tablename__ = "dispatched_effects"
@@ -352,6 +353,18 @@ class DispatchedEffectRecord(Base):
     )
     reservation_held: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     reservation_amount_usd: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    # Reconciliation bookkeeping (migration 0025, PR-B). owner_notified_at
+    # is the exactly-once guard for the owner notification: it is stamped
+    # in the same transaction that enqueues the outbox event, only while
+    # NULL. reconciled_* records who confirmed the outcome, when, and the
+    # provider-check evidence they relied on (telemetry rule 10).
+    owner_notified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    reconciled_by: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    reconciled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reconciliation_evidence: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    last_confirmed_state: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

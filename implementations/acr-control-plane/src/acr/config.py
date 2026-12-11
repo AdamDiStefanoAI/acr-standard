@@ -95,6 +95,15 @@ class Settings(BaseSettings):
     executor_credential_ttl_seconds: int = 300
     executor_timeout_seconds: float = 8.0
 
+    # ── Reconciliation (spec v1.3.0 §20 item 6) ──────────────────────────
+    # A dispatched effect whose outcome is unknown enters
+    # waiting-for-reconciliation under a named owner with a stated
+    # deadline; at the deadline it converts to terminal failed_unknown
+    # with its reservation still held. The deadline is stated at
+    # pre-dispatch (creation + these minutes) unless already stated.
+    reconciliation_deadline_minutes: int = 30
+    reconciliation_owner_default: str = "platform-admin"
+
     # ── Evaluation-input retention & policy simulation (v1.5.0 WS2) ─────────
     # Retention is OFF by default (Adam's decision, 2026-11-22): evaluation
     # inputs are real payloads, so storing them is an explicit opt-in per

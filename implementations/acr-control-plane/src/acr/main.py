@@ -71,6 +71,29 @@ async def _approval_expiry_loop() -> None:
                 log.warning("approval_expiry_error", error=str(exc))
 
 
+async def _reconciliation_expiry_loop() -> None:
+    """Convert overdue waiting reconciliations to terminal (every 60 s).
+
+    Deadline conversion bounds the waiting; it confirms nothing and the
+    reservation stays held until a reconciler releases it (§20 item 6).
+    """
+    from acr.db.database import async_session_factory
+    from acr.pillar6_authority.reconciliation import expire_waiting_reconciliations
+
+    log = structlog.get_logger(__name__)
+    while True:
+        await asyncio.sleep(60)
+        async with async_session_factory() as db:
+            try:
+                expired = await expire_waiting_reconciliations(db)
+                await db.commit()
+                if expired:
+                    log.warning("reconciliation_deadlines_expired", count=expired)
+            except Exception as exc:
+                await db.rollback()
+                log.warning("reconciliation_expiry_error", error=str(exc))
+
+
 async def _heartbeat_sweep_loop() -> None:
     """Periodically downgrade agents whose heartbeats have gone stale."""
     from acr.db.database import async_session_factory
@@ -223,6 +246,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     # Startup: launch approval SLA expiry background loop
     expiry_task = asyncio.create_task(_approval_expiry_loop())
+    reconciliation_task = asyncio.create_task(_reconciliation_expiry_loop())
     retention_task = asyncio.create_task(_retention_loop())
     heartbeat_task = asyncio.create_task(_heartbeat_sweep_loop())
     input_purge_task = asyncio.create_task(_evaluation_input_purge_loop())
@@ -231,7 +255,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     yield
 
     # Shutdown: cancel background tasks
-    for task in (expiry_task, retention_task, heartbeat_task, input_purge_task, outbox_task):
+    for task in (
+        expiry_task,
+        reconciliation_task,
+        retention_task,
+        heartbeat_task,
+        input_purge_task,
+        outbox_task,
+    ):
         task.cancel()
         with suppress(asyncio.CancelledError):
             await task
@@ -291,6 +322,7 @@ from acr.operator_keys.router import router as operator_keys_router  # noqa: E40
 from acr.pillar1_identity.router import router as identity_router  # noqa: E402
 from acr.pillar4_observability.router import router as auditor_router  # noqa: E402
 from acr.pillar5_containment.router import router as containment_router  # noqa: E402
+from acr.pillar6_authority.router import operations_router  # noqa: E402
 from acr.pillar6_authority.router import router as authority_router  # noqa: E402
 from acr.policy_studio.router import (  # noqa: E402
     bundle_router,
@@ -317,6 +349,7 @@ if not settings.require_bundle_auth:
 app.include_router(bundle_router)
 app.include_router(containment_router)
 app.include_router(authority_router)
+app.include_router(operations_router)
 app.include_router(integrations_router)
 app.include_router(console_router)
 app.mount("/console-assets", console_static_files, name="console-assets")

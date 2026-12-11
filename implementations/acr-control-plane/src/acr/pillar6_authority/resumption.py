@@ -114,7 +114,7 @@ async def revalidate(db, record) -> tuple[dict, float]:
     context = {
         **(record.request_context or {}),
         "actions_this_minute": math.ceil(count * 100 / throttle),
-        "hourly_spend_usd": await get_authoritative_projected_spend(record.agent_id, cost),
+        "hourly_spend_usd": await get_authoritative_projected_spend(record.agent_id, cost, db=db),
     }
     action = {
         "tool_name": record.tool_name,
