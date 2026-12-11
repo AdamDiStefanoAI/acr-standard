@@ -38,6 +38,7 @@ _EVENT_TYPES = (
     "containment_action",
     "killswitch_activated",
     "decision_export",
+    "reconciliation.owner_notified",
 )
 
 # RFC 5424 severity codes (lower is more severe).
@@ -47,6 +48,7 @@ _SEVERITY_BY_EVENT = {
     "approval_requested": 6,  # info
     "approval_decided": 6,  # info; denials are raised to warning below
     "decision_export": 6,  # info; deny/escalate are adjusted below
+    "reconciliation.owner_notified": 4,  # warning; outcome unknown, owner paged
 }
 
 

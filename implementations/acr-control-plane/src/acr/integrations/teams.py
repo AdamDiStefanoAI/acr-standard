@@ -240,7 +240,11 @@ async def deliver(
         await db.refresh(approval)  # render the committed truth, not a cached copy
         await _post_webhook(client, outcome_card_payload(approval))
         return {"via": "incoming_webhook"}
-    if row.event_type in ("containment_action", "killswitch_activated"):
+    if row.event_type in (
+        "containment_action",
+        "killswitch_activated",
+        "reconciliation.owner_notified",
+    ):
         await _post_webhook(client, alert_card_payload(row.payload))
         return {"via": "incoming_webhook"}
     raise DeliveryError(

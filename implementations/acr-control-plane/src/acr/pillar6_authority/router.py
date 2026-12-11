@@ -9,7 +9,14 @@ from acr.common.operator_auth import OperatorPrincipal, require_operator_roles
 from acr.config import settings
 from acr.db.database import get_db
 from acr.pillar6_authority import approval as ap
-from acr.pillar6_authority.models import ApprovalDecision, ApprovalResponse
+from acr.pillar6_authority import reconciliation as rec
+from acr.pillar6_authority.models import (
+    ApprovalDecision,
+    ApprovalResponse,
+    OperationConfirmRequest,
+    OperationReportUnknownRequest,
+    OperationResponse,
+)
 
 router = APIRouter(prefix="/acr/approvals", tags=["Authority"])
 
@@ -153,3 +160,59 @@ async def get_receipt(
         "created_at": receipt.created_at,
         "completed_at": receipt.completed_at,
     }
+
+
+# ── Operations: reconciliation of dispatched effects (§20 item 6) ────────
+# Operator-only. No agent token reaches these routes: the agent's only
+# operation surface is evaluate plus the dispatch gate, and a worker must
+# never authorize its own retry or confirm its own outcome.
+
+operations_router = APIRouter(prefix="/acr/operations", tags=["Authority"])
+
+
+@operations_router.get("/{operation_id}", response_model=OperationResponse)
+async def get_operation(
+    operation_id: str,
+    db: AsyncSession = Depends(get_db),
+    principal: OperatorPrincipal = Depends(require_operator_roles("approver", "security_admin")),
+) -> OperationResponse:
+    record = await rec.get_operation(db, operation_id)
+    return OperationResponse.model_validate(record)
+
+
+@operations_router.post("/{operation_id}/report-unknown", response_model=OperationResponse)
+async def report_operation_unknown(
+    operation_id: str,
+    body: OperationReportUnknownRequest | None = None,
+    db: AsyncSession = Depends(get_db),
+    principal: OperatorPrincipal = Depends(require_operator_roles("approver", "security_admin")),
+) -> OperationResponse:
+    """Coordinator loss signal: enter waiting, hold reservation, notify owner."""
+    record = await rec.report_unknown(
+        db,
+        operation_id,
+        last_confirmed_state=body.last_confirmed_state if body else None,
+    )
+    await db.commit()
+    await db.refresh(record)
+    return OperationResponse.model_validate(record)
+
+
+@operations_router.post("/{operation_id}/confirm", response_model=OperationResponse)
+async def confirm_operation(
+    operation_id: str,
+    body: OperationConfirmRequest,
+    db: AsyncSession = Depends(get_db),
+    principal: OperatorPrincipal = Depends(require_operator_roles("approver", "security_admin")),
+) -> OperationResponse:
+    """Reconciler confirmation with provider-check evidence; releases hold."""
+    record = await rec.confirm_operation(
+        db,
+        operation_id,
+        outcome=body.outcome,
+        evidence=body.evidence,
+        reconciled_by=principal.subject,
+    )
+    await db.commit()
+    await db.refresh(record)
+    return OperationResponse.model_validate(record)

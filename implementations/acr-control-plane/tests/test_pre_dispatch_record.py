@@ -19,11 +19,13 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from acr.db.models import DispatchedEffectRecord, PolicyDecisionRecord
+from acr.gateway import router as gateway_router
 from acr.gateway.models import EvaluateRequest, EvaluateResponse
-from acr.gateway.router import argument_digest
+from acr.gateway.router import _record_policy_decisions, argument_digest
 from acr.pillar1_identity.models import AgentBoundaries, AgentRegisterRequest
 from acr.pillar1_identity.registry import register_agent
 from acr.pillar2_policy.models import PolicyDecision, PolicyEvaluationResult
@@ -346,3 +348,69 @@ def test_sdk_models_surface_operation_id():
         }
     )
     assert request.operation_id == "op-123"
+
+
+# ── Recording-retry idempotency (PR-A defect, fixed in PR-B) ─────────────────
+
+
+async def test_recording_retry_after_sibling_commit_is_idempotent(db: AsyncSession, monkeypatch):
+    """Deterministic repro of the concurrent-evaluate 503.
+
+    Under concurrent evaluate calls sharing a session, a sibling commit
+    can already have committed this evaluation's dispatched-effect row
+    before the recording retry re-adds it. The retry must treat the
+    existing row (same operation_id, same correlation) as recorded
+    instead of exhausting attempts on the unique constraint.
+    """
+    await _register(db, "predispatch-retry")
+    effect_data = {
+        "operation_id": "op-retry-1",
+        "correlation_id": "corr-retry",
+        "agent_id": "predispatch-retry",
+        "tool_name": "issue_refund",
+        "argument_digest": argument_digest({"customer_id": "C-12000", "amount": 10}),
+        "decision": "allow",
+        "state": "dispatched",
+        "outcome": None,
+        "reconciliation_owner": "platform-admin",
+        "reservation_held": False,
+        "reservation_amount_usd": 0.25,
+    }
+    # The sibling commit: the row is already durable before recording.
+    db.add(DispatchedEffectRecord(**effect_data))
+    await db.commit()
+
+    # Force the first recording attempt to fail the way a sequence-counter
+    # race does, so the retry path is exercised deterministically.
+    real_assign = gateway_router._assign_decision_sequence
+    attempts = {"count": 0}
+
+    async def flaky_assign(session, agent_id):
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            raise IntegrityError("sequence race", None, Exception("unique"))
+        return await real_assign(session, agent_id)
+
+    monkeypatch.setattr(gateway_router, "_assign_decision_sequence", flaky_assign)
+    sequence = await _record_policy_decisions(
+        db,
+        agent_id="predispatch-retry",
+        correlation_id="corr-retry",
+        tool_name="issue_refund",
+        decisions=[{"policy_id": "acr-allow", "decision": "allow"}],
+        dispatched_effect_data=effect_data,
+    )
+    assert sequence >= 1
+    assert attempts["count"] == 2
+    rows = (
+        (
+            await db.execute(
+                select(DispatchedEffectRecord).where(
+                    DispatchedEffectRecord.operation_id == "op-retry-1"
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert len(rows) == 1

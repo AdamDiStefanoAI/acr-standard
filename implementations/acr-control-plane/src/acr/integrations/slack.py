@@ -295,7 +295,11 @@ async def deliver(
         )
         return {"updated_ts": ref["ts"]}
 
-    if row.event_type in ("containment_action", "killswitch_activated"):
+    if row.event_type in (
+        "containment_action",
+        "killswitch_activated",
+        "reconciliation.owner_notified",
+    ):
         data = await _slack_post(client, "chat.postMessage", alert_message_payload(row.payload))
         return {"channel": data.get("channel"), "ts": data.get("ts")}
 

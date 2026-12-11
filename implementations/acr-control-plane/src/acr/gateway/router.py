@@ -223,8 +223,12 @@ async def _active_bundle_hash(db: AsyncSession) -> str | None:
 # effect is dispatched, so a run that later enters
 # waiting-for-reconciliation never waits ownerless or unbounded. PR-B owns
 # the state transitions, notification, and deadline sweeper.
-_RECONCILIATION_OWNER_DEFAULT = "platform-admin"
-_RECONCILIATION_DEADLINE_MINUTES = 30
+def _reconciliation_owner_default() -> str:
+    return settings.reconciliation_owner_default
+
+
+def _reconciliation_deadline_minutes() -> int:
+    return max(1, settings.reconciliation_deadline_minutes)
 
 
 def argument_digest(parameters: dict) -> str:
@@ -309,8 +313,38 @@ async def _record_policy_decisions(
             # recording failure and takes the caller's fail-secure path —
             # an effect whose pre-dispatch record cannot be durably
             # written must not dispatch (§11).
+            #
+            # The insert is idempotent across recording retries, keyed by
+            # the server-minted operation_id: under concurrent evaluate
+            # calls sharing a session, a sibling commit can already have
+            # committed this row before a retry re-adds it, and a bare
+            # re-insert would exhaust the retries on the operation_id
+            # unique constraint and fail the evaluation closed with a
+            # 503. An existing row for the same operation and correlation
+            # IS the recorded pre-dispatch record; a mismatched row under
+            # the same operation_id is a recording failure.
             if dispatched_effect_data is not None:
-                db.add(DispatchedEffectRecord(**dispatched_effect_data))
+                existing = (
+                    await db.execute(
+                        select(DispatchedEffectRecord).where(
+                            DispatchedEffectRecord.operation_id
+                            == dispatched_effect_data["operation_id"]
+                        )
+                    )
+                ).scalar_one_or_none()
+                if existing is None:
+                    db.add(DispatchedEffectRecord(**dispatched_effect_data))
+                elif (
+                    existing.correlation_id != dispatched_effect_data["correlation_id"]
+                    or existing.agent_id != dispatched_effect_data["agent_id"]
+                    or existing.tool_name != dispatched_effect_data["tool_name"]
+                    or existing.argument_digest != dispatched_effect_data["argument_digest"]
+                ):
+                    raise IntegrityError(
+                        "dispatched_effects.operation_id already recorded for a different effect",
+                        None,
+                        Exception("operation_id collision"),
+                    )
             await db.commit()
             return sequence
         except (IntegrityError, OperationalError) as exc:
@@ -352,9 +386,9 @@ def _resolve_action_cost_usd(manifest, tool_name: str) -> float:
 
 
 async def _get_authoritative_projected_spend(
-    agent_id: str, estimated_action_cost_usd: float
+    agent_id: str, estimated_action_cost_usd: float, db: AsyncSession | None = None
 ) -> float:
-    return await get_authoritative_projected_spend(agent_id, estimated_action_cost_usd)
+    return await get_authoritative_projected_spend(agent_id, estimated_action_cost_usd, db=db)
 
 
 async def _adjust_authoritative_spend(agent_id: str, delta_usd: float) -> None:
@@ -627,6 +661,7 @@ async def evaluate(
         projected_hourly_spend_usd = await _get_authoritative_projected_spend(
             req.agent_id,
             estimated_action_cost_usd,
+            db=db,
         )
         enriched_context = {
             **req.context,
@@ -768,9 +803,9 @@ async def evaluate(
                 "decision": response_decision,
                 "state": "dispatched",
                 "outcome": None,
-                "reconciliation_owner": _RECONCILIATION_OWNER_DEFAULT,
+                "reconciliation_owner": _reconciliation_owner_default(),
                 "reconciliation_deadline": datetime.now(UTC)
-                + timedelta(minutes=_RECONCILIATION_DEADLINE_MINUTES),
+                + timedelta(minutes=_reconciliation_deadline_minutes()),
                 "reservation_held": False,
                 "reservation_amount_usd": estimated_action_cost_usd,
             }

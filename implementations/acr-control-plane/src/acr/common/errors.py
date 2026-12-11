@@ -119,6 +119,21 @@ class ApprovalTimeoutError(ACRError):
     error_code = "APPROVAL_TIMEOUT"
 
 
+class OperationNotFoundError(ACRError):
+    status_code = 404
+    error_code = "OPERATION_NOT_FOUND"
+
+
+class OperationConflictError(ACRError):
+    status_code = 409
+    error_code = "OPERATION_CONFLICT"
+
+
+class OperationValidationError(ACRError):
+    status_code = 422
+    error_code = "OPERATION_VALIDATION_ERROR"
+
+
 # ── Containment ───────────────────────────────────────────────────────────────
 
 

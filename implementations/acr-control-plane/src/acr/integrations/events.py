@@ -282,6 +282,68 @@ async def notify_killswitch(
     )
 
 
+async def notify_reconciliation_owner(db: AsyncSession, record) -> None:
+    """Owner notification for a dispatched-unknown effect (§20 item 6).
+
+    Enqueued exactly once by the reconciliation transition (the
+    owner_notified_at CAS in pillar6_authority.reconciliation is the
+    guard; the outbox unique constraint on (integration, event_type,
+    reference) is the second fence). Payload carries the operation ID
+    and last confirmed state the owner needs to reconcile by provider
+    check — never the action parameters.
+    """
+    deadline = (
+        record.reconciliation_deadline.isoformat() if record.reconciliation_deadline else None
+    )
+    payload = {
+        "event_type": "reconciliation.owner_notified",
+        "title": f"Reconciliation required: operation {record.operation_id}",
+        "summary": (
+            f"Agent {record.agent_id} dispatched {record.tool_name} and the "
+            f"outcome is unknown. Owner {record.reconciliation_owner} must "
+            f"confirm by provider check before {deadline or 'the deadline'}; "
+            "the reservation stays held until then."
+        ),
+        "operation_id": record.operation_id,
+        "correlation_id": record.correlation_id,
+        "agent_id": record.agent_id,
+        "tool_name": record.tool_name,
+        "reconciliation_owner": record.reconciliation_owner,
+        "reconciliation_deadline": deadline,
+        "last_confirmed_state": record.last_confirmed_state or "dispatched",
+        "reservation_amount_usd": record.reservation_amount_usd,
+    }
+    if settings.slack_enabled and (
+        settings.slack_alerts_channel or settings.slack_approvals_channel
+    ):
+        await enqueue_event(
+            db,
+            integration="slack",
+            event_type="reconciliation.owner_notified",
+            reference=record.operation_id,
+            correlation_id=record.correlation_id,
+            target=settings.slack_alerts_channel or settings.slack_approvals_channel,
+            payload=payload,
+        )
+    if settings.teams_enabled and settings.teams_webhook_url:
+        await enqueue_event(
+            db,
+            integration="teams",
+            event_type="reconciliation.owner_notified",
+            reference=record.operation_id,
+            correlation_id=record.correlation_id,
+            target="teams_webhook",
+            payload=payload,
+        )
+    await _enqueue_siem(
+        db,
+        event_type="reconciliation.owner_notified",
+        reference=record.operation_id,
+        correlation_id=record.correlation_id,
+        payload=payload,
+    )
+
+
 async def enqueue_sentinel_decisions(
     db: AsyncSession, *, correlation_id: str, sequence: int | None
 ) -> None:
