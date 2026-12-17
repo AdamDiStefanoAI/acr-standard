@@ -32,8 +32,10 @@ Async background tasks (non-blocking):
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import random
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -282,7 +284,7 @@ async def _record_policy_decisions(
     are retried a bounded number of times before giving up.
     """
     last_exc: Exception | None = None
-    for _attempt in range(3):
+    for attempt in range(3):
         try:
             sequence = await _assign_decision_sequence(db, agent_id)
             for item in decisions:
@@ -350,6 +352,13 @@ async def _record_policy_decisions(
         except (IntegrityError, OperationalError) as exc:
             await db.rollback()
             last_exc = exc
+            if attempt < 2:
+                # Jittered backoff: contending evaluations that collide in
+                # lockstep would otherwise retry in lockstep and collide
+                # again, exhausting the bounded retries on contention that
+                # a few milliseconds of desynchronization clears. The delay
+                # stays far inside the evaluate latency budget.
+                await asyncio.sleep(0.01 * (attempt + 1) + random.uniform(0, 0.01))
     assert last_exc is not None
     raise last_exc
 
