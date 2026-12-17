@@ -93,6 +93,31 @@ class TestKillSwitchDuringEvaluate:
     """Kill switch fired while evaluations are in flight should cause
     subsequent evaluations to be denied."""
 
+    @pytest_asyncio.fixture
+    async def test_engine(self, tmp_path):
+        # Concurrent evaluations need separate connections. The conftest
+        # StaticPool fixture shares one in-memory SQLite connection across
+        # every session, so one request's commit can collide with a
+        # sibling's in-progress statement ("cannot commit transaction -
+        # SQL statements in progress"), exhaust the recording retries, and
+        # fail a legitimate evaluation secure with a 503 that production
+        # (PostgreSQL, pooled connections) cannot produce. A file-backed
+        # database gives each session its own connection, matching the
+        # timeout-race fixture below; the connect timeout lets SQLite
+        # writers queue on the database lock instead of erroring.
+        from sqlalchemy.ext.asyncio import create_async_engine
+
+        from acr.db.database import Base
+
+        engine = create_async_engine(
+            f"sqlite+aiosqlite:///{tmp_path / 'kill-switch.sqlite'}",
+            connect_args={"timeout": 30},
+        )
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        yield engine
+        await engine.dispose()
+
     async def test_kill_switch_during_concurrent_evaluate(
         self,
         async_client: AsyncClient,
