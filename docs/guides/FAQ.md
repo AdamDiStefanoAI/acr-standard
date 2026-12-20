@@ -2,6 +2,8 @@
 
 **Last Updated:** April 2026
 
+Already running the reference implementation? See [Troubleshoot the local ACR Control Plane](troubleshooting.md).
+
 ## General Questions
 
 ### What is the ACR Standard?

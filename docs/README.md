@@ -54,6 +54,7 @@ Choose a path based on your role. Each path is 3–5 steps to the most relevant 
 - [STRIKE Threat Model](security/acr-strike-threat-model.md) — AI-specific runtime threats
 - [NIST AI RMF Mapping](compliance/acr-nist-ai-rmf-mapping.md) — Compliance alignment
 - [FAQ](guides/FAQ.md) — Frequently asked questions
+- [Troubleshooting](guides/troubleshooting.md) — Diagnose common local control-plane failures
 - [Adoption & maturity levels](../ADOPTION.md) — How to adopt and claim alignment
 
 ---
